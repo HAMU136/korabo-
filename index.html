@@ -1,0 +1,282 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <title>しょぼんのアクション - 罠追加版</title>
+    <style>
+        body, html { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: #000; }
+        canvas { display: block; background: #87CEEB; }
+        .ui-container {
+            position: absolute;
+            top: 15px;
+            left: 15px;
+            background: rgba(0, 0, 0, 0.6);
+            color: white;
+            padding: 15px;
+            border-radius: 8px;
+            font-family: sans-serif;
+            pointer-events: none;
+            border: 2px solid #fff;
+        }
+    </style>
+</head>
+<body>
+    <div class="ui-container">
+        <div><b>【操作方法】</b></div>
+        <div>← → : 移動 | SPACE : ジャンプ | R : リトライ</div>
+    </div>
+    <canvas id="gameCanvas"></canvas>
+
+<script>
+const canvas = document.getElementById('gameCanvas');
+const ctx = canvas.getContext('2d');
+
+function resize() { canvas.width = window.innerWidth; canvas.height = window.innerHeight; }
+window.addEventListener('resize', resize);
+resize();
+
+// --- アセット ---
+const playerImg = new Image(); playerImg.src = 'しょぼんくん.png';
+const togeoImg = new Image(); togeoImg.src = 'とげお.png';
+const nikoImg = new Image(); nikoImg.src = 'にこちゃん.png'; 
+const starImg = new Image(); starImg.src = 'スター.png';
+const netImg = new Image(); netImg.src = 'ねっと.png'; // 追加
+const invincibleBGM = new Audio('無敵.mp3');
+
+const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+function playTone(f, t, d) {
+    if(audioCtx.state === 'suspended') return;
+    const o = audioCtx.createOscillator(); const g = audioCtx.createGain();
+    o.type = t; o.frequency.setValueAtTime(f, audioCtx.currentTime);
+    o.connect(g); g.connect(audioCtx.destination);
+    g.gain.setValueAtTime(0.05, audioCtx.currentTime);
+    g.gain.exponentialRampToValueAtTime(0.01, audioCtx.currentTime + d);
+    o.start(); o.stop(audioCtx.currentTime + d);
+}
+
+let player, blocks, enemies, traps, items, cameraX, isClear, deathMessage;
+const GRAVITY = 0.6;
+const P_SIZE = 120;
+const FLOOR_COLOR = '#8B4513';
+
+function init() {
+    invincibleBGM.pause(); invincibleBGM.currentTime = 0;
+    const groundY = canvas.height - 100;
+    player = { x: 50, y: groundY - P_SIZE, w: P_SIZE, h: P_SIZE, vx: 0, vy: 0, grounded: false, dead: false, invincible: 0, flashColor: 0 };
+    cameraX = 0; isClear = false; deathMessage = "";
+
+    blocks = [
+        { x: 0, y: groundY, w: 600, h: 100, type: 'floor' },
+        { x: 350, y: groundY - 400, w: 100, h: 100, type: 'hatena', active: false, hasItem: true },
+        { x: 800, y: groundY, w: 200, h: 100, type: 'drop_floor', vy: 0, active: false }, 
+        { x: 1200, y: groundY, w: 6000, h: 100, type: 'floor' },
+        
+        // --- 追加ギミック ---
+        { x: 5000, y: groundY - 150, w: 100, h: 150, type: 'sign', text: 'おすな！' }, // 看板
+        { x: 5200, y: groundY - 20, w: 80, h: 20, type: 'switch', active: false },      // スイッチ
+        
+        { x: 5500, y: groundY - 550, w: 20, h: 550, type: 'fake_goal', broken: false, timer: 0, angle: 0 },
+        { x: 7500, y: groundY, w: 1000, h: 100, type: 'floor' },
+        { x: 7700, y: groundY - 600, w: 20, h: 600, type: 'real_goal' }
+    ];
+
+    const eSize = 160;
+    enemies = [
+        { x: 2000, y: groundY - eSize, w: eSize, h: eSize, type: 'togeo', triggered: false },
+        { x: 3600, y: groundY - eSize, w: eSize, h: eSize, type: 'niko', chaseTimer: 0, waitTimer: 0, state: 'idle' }
+    ];
+    traps = []; items = [];
+}
+
+let keys = {};
+window.onkeydown = e => { if(audioCtx.state==='suspended') audioCtx.resume(); keys[e.code]=true; if(e.code==='KeyR') init(); };
+window.onkeyup = e => keys[e.code] = false;
+
+function update() {
+    if (player.dead) { player.vy += GRAVITY; player.y += player.vy; return; }
+
+    player.vx = keys['ArrowRight'] ? 7 : (keys['ArrowLeft'] ? -7 : 0);
+    
+    if (keys['Space'] && player.grounded) {
+        player.vy = -18; player.grounded = false; playTone(523, 'square', 0.1);
+        enemies.forEach(e => {
+            if (e.type === 'togeo' && !e.triggered) {
+                if (Math.abs((player.x + player.w/2) - (e.x + e.w/2)) < 400) {
+                    e.triggered = true;
+                    traps.push({ x: e.x + e.w/2, y: e.y + e.h/2, w: 40, h: 40, vx: (player.x < e.x) ? -15 : 15, vy: -12, type: 'spike' });
+                    playTone(400, 'sawtooth', 0.2);
+                }
+            }
+        });
+    }
+
+    if (player.invincible > 0) {
+        player.invincible--; player.flashColor = (player.flashColor + 15) % 360;
+        if (player.invincible === 1) { die("無敵じゃなかった"); invincibleBGM.play(); }
+    }
+
+    player.vy += GRAVITY; player.x += player.vx; player.y += player.vy;
+    player.grounded = false;
+
+    if (player.x > cameraX + canvas.width * 0.4) cameraX = player.x - canvas.width * 0.4;
+
+    enemies.forEach(e => {
+        if (e.type === 'niko') {
+            if (e.state === 'idle' && player.x > e.x + e.w && player.x < e.x + e.w + 100) {
+                e.state = 'wait'; e.waitTimer = 60;
+            }
+            if (e.state === 'wait') {
+                e.waitTimer--;
+                if (e.waitTimer <= 0) {
+                    e.state = 'chase'; e.chaseTimer = 300;
+                    playTone(200, 'square', 0.2);
+                }
+            }
+            if (e.state === 'chase') {
+                e.chaseTimer--;
+                if (player.x < e.x) e.x -= 3.5; else if (player.x > e.x + e.w) e.x += 3.5;
+                if (e.chaseTimer <= 0) e.state = 'idle';
+            }
+            
+            const nikoHitboxW = e.w * 0.6;
+            const nikoHitboxH = e.h * 0.6;
+            const nikoX = e.x + (e.w - nikoHitboxW) / 2;
+            const nikoY = e.y + (e.h - nikoHitboxH) / 2;
+
+            if (player.x < nikoX + nikoHitboxW && player.x + player.w > nikoX && 
+                player.y < nikoY + nikoHitboxH && player.y + player.h > nikoY) {
+                die();
+            }
+        }
+    });
+
+    blocks.forEach(b => {
+        // 当たり判定
+        if (player.x < b.x + b.w && player.x + player.w > b.x && player.y < b.y + b.h && player.y + player.h > b.y) {
+            // スイッチ判定
+            if (b.type === 'switch' && !b.active && player.vy > 0) {
+                b.active = true; b.h = 10; b.y += 10;
+                playTone(100, 'square', 0.3);
+                // ねっと落下トラップ追加
+                traps.push({ x: player.x - 100, y: -400, w: 300, h: 300, vx: 0, vy: 35, type: 'net' });
+            }
+
+            if (b.type === 'hatena' && !b.active && player.y <= b.y + b.h && player.y > b.y + b.h - 20 && player.vy < 0) {
+                b.active = true; player.vy = 2; playTone(660, 'square', 0.1);
+                if (b.hasItem) items.push({ x: b.x + 10, y: b.y - 100, w: 80, h: 80, vx: 3, vy: -10, type: 'star' });
+            }
+            if (b.type === 'fake_goal' && !b.broken) {
+                b.broken = true; b.timer = 120;
+            }
+            
+            if (b.type === 'floor' || b.type === 'drop_floor' || b.type === 'hatena' || b.type === 'switch') {
+                if (player.vy > 0 && player.y + player.h - player.vy <= b.y + 20) {
+                    player.y = b.y - player.h; player.vy = 0; player.grounded = true;
+                    if(b.type === 'drop_floor') b.active = true;
+                }
+            }
+        }
+
+        if (b.type === 'fake_goal' && b.broken) {
+            b.timer--; if (b.angle < Math.PI / 2) b.angle += 0.015;
+            if (b.timer === 0) traps.push({ x: b.x - 300, y: b.y, w: 600, h: 600, vx: 0, vy: 0, type: 'explosion' });
+        }
+        if (b.type === 'real_goal' && player.x + player.w > b.x) isClear = true;
+        if (b.type === 'drop_floor' && b.active) { b.vy += 0.5; b.y += b.vy; }
+    });
+
+    traps.forEach(t => {
+        t.x += t.vx; t.y += t.vy;
+        if (t.type === 'spike') t.vy += 0.4;
+        if (player.x < t.x + t.w && player.x + player.w > t.x && player.y < t.y + t.h && player.y + player.h > t.y) {
+            die(t.type === 'net' ? "ねっとり死" : (t.type === 'explosion' ? "ゴールかと思った？" : ""));
+        }
+    });
+
+    items.forEach((item, index) => {
+        item.vy += GRAVITY; item.x += item.vx; item.y += item.vy;
+        if (player.x < item.x + item.w && player.x + player.w > item.x && player.y < item.y + item.h && player.y + player.h > item.y) {
+            player.invincible = 300; items.splice(index, 1);
+        }
+    });
+
+    if (player.y > canvas.height + 300) die();
+}
+
+function die(msg = "") { if (!player.dead) { player.dead = true; player.vy = -18; deathMessage = msg; playTone(150, 'sawtooth', 0.4); } }
+
+function draw() {
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    ctx.fillStyle = "#6495ED"; ctx.fillRect(0,0, canvas.width, canvas.height);
+    ctx.save(); ctx.translate(-cameraX, 0);
+
+    blocks.forEach(b => {
+        if (b.type === 'sign') {
+            ctx.fillStyle = "#DEB887"; ctx.fillRect(b.x + b.w/2 - 5, b.y + 40, 10, b.h - 40);
+            ctx.fillStyle = "#FFF"; ctx.strokeStyle = "#000"; ctx.lineWidth = 2;
+            ctx.fillRect(b.x, b.y, b.w, 40); ctx.strokeRect(b.x, b.y, b.w, 40);
+            ctx.fillStyle = "#000"; ctx.font = "bold 20px sans-serif"; ctx.textAlign = "center";
+            ctx.fillText(b.text, b.x + b.w/2, b.y + 28);
+        } else if (b.type === 'switch') {
+            ctx.fillStyle = b.active ? "#800" : "#F00";
+            ctx.fillRect(b.x, b.y, b.w, b.h);
+        } else if (b.type === 'fake_goal' || b.type === 'real_goal') {
+            ctx.save(); ctx.translate(b.x + b.w/2, b.y + b.h);
+            if (b.type === 'fake_goal' && b.broken) ctx.rotate(b.angle);
+            ctx.fillStyle = b.type === 'real_goal' ? 'gold' : '#ddd'; ctx.fillRect(-b.w/2, -b.h, b.w, b.h);
+            ctx.fillStyle = 'red'; ctx.fillRect(-40, -b.h, 40, 30); ctx.restore();
+        } else if (b.type === 'floor' || b.type === 'drop_floor') {
+            ctx.fillStyle = FLOOR_COLOR; ctx.fillRect(b.x, b.y, b.w, b.h);
+        } else if (b.type === 'hatena') {
+            ctx.fillStyle = b.active ? "#A52A2A" : "#FFA500"; ctx.fillRect(b.x, b.y, b.w, b.h);
+            ctx.strokeStyle = "white"; ctx.strokeRect(b.x, b.y, b.w, b.h);
+            if (!b.active) {
+                ctx.fillStyle = "white"; ctx.font = "bold 60px Arial"; ctx.textAlign = "center";
+                ctx.fillText("?", b.x + b.w/2, b.y + b.h/2 + 20);
+            }
+        }
+    });
+
+    enemies.forEach(e => {
+        if (e.type === 'niko' && e.state === 'chase') {
+            ctx.fillStyle = "red"; ctx.font = "bold 100px 'Arial Black', sans-serif"; ctx.textAlign = "center";
+            ctx.fillText("待てこら！！", cameraX + canvas.width/2, 200);
+        }
+        let img = (e.type === 'niko') ? nikoImg : togeoImg;
+        if (img.complete && img.naturalWidth !== 0) ctx.drawImage(img, e.x, e.y, e.w, e.h);
+        else { ctx.fillStyle = (e.type === 'niko') ? "purple" : "red"; ctx.fillRect(e.x, e.y, e.w, e.h); }
+    });
+
+    traps.forEach(t => {
+        if (t.type === 'explosion') { ctx.fillStyle = "orange"; ctx.beginPath(); ctx.arc(t.x+t.w/2, t.y+t.h/2, t.w/2, 0, Math.PI*2); ctx.fill(); }
+        else if (t.type === 'spike') { ctx.fillStyle = "black"; ctx.beginPath(); ctx.moveTo(t.x, t.y + t.h); ctx.lineTo(t.x + t.w/2, t.y); ctx.lineTo(t.x + t.w, t.y + t.h); ctx.fill(); }
+        else if (t.type === 'net') {
+            if (netImg.complete && netImg.naturalWidth !== 0) ctx.drawImage(netImg, t.x, t.y, t.w, t.h);
+            else { ctx.fillStyle = "green"; ctx.fillRect(t.x, t.y, t.w, t.h); }
+        }
+    });
+
+    items.forEach(item => { if (starImg.complete && starImg.naturalWidth !== 0) ctx.drawImage(starImg, item.x, item.y, item.w, item.h); });
+
+    ctx.save();
+    ctx.translate(player.x + player.w/2, player.y + player.h/2);
+    if (player.dead) ctx.rotate(Math.PI);
+    if (player.invincible > 0 && !player.dead) {
+        ctx.fillStyle = `hsl(${player.flashColor}, 100%, 70%)`; 
+        ctx.fillRect(-player.w/2, -player.h/2, player.w, player.h);
+    }
+    if (playerImg.complete && playerImg.naturalWidth !== 0) ctx.drawImage(playerImg, -player.w/2, -player.h/2, player.w, player.h);
+    else { ctx.fillStyle="white"; ctx.fillRect(-player.w/2, -player.h/2, player.w, player.h); }
+    ctx.restore();
+
+    ctx.restore();
+
+    if (isClear) { ctx.fillStyle = "yellow"; ctx.font = "bold 120px sans-serif"; ctx.textAlign = "center"; ctx.fillText("GOAL!!", canvas.width/2, canvas.height/2); }
+    if (player.dead && deathMessage) { ctx.fillStyle = "red"; ctx.font = "bold 80px sans-serif"; ctx.textAlign = "center"; ctx.fillText(deathMessage, canvas.width/2, canvas.height/2); }
+}
+
+function loop() { update(); draw(); requestAnimationFrame(loop); }
+init(); loop();
+</script>
+</body>
+</html>
